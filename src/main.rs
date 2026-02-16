@@ -8,11 +8,11 @@
     dead_code
 )]
 
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
 use dialoguer::{Input, Password};
 use serde::{Deserialize, Serialize};
-use tracing::{info, Level};
+use tracing::{Level, info, warn};
 use tracing_subscriber::FmtSubscriber;
 
 mod agent;
@@ -527,8 +527,38 @@ struct PendingOpenAiLogin {
     created_at: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PendingOpenAiLoginFile {
+    profile: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    code_verifier: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    encrypted_code_verifier: Option<String>,
+    state: String,
+    created_at: String,
+}
+
 fn pending_openai_login_path(config: &Config) -> std::path::PathBuf {
     auth::state_dir_from_config(config).join("auth-openai-pending.json")
+}
+
+fn pending_openai_secret_store(config: &Config) -> security::secrets::SecretStore {
+    security::secrets::SecretStore::new(
+        &auth::state_dir_from_config(config),
+        config.secrets.encrypt,
+    )
+}
+
+#[cfg(unix)]
+fn set_owner_only_permissions(path: &std::path::Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn set_owner_only_permissions(_path: &std::path::Path) -> Result<()> {
+    Ok(())
 }
 
 fn save_pending_openai_login(config: &Config, pending: &PendingOpenAiLogin) -> Result<()> {
@@ -536,14 +566,25 @@ fn save_pending_openai_login(config: &Config, pending: &PendingOpenAiLogin) -> R
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
+    let secret_store = pending_openai_secret_store(config);
+    let encrypted_code_verifier = secret_store.encrypt(&pending.code_verifier)?;
+    let persisted = PendingOpenAiLoginFile {
+        profile: pending.profile.clone(),
+        code_verifier: None,
+        encrypted_code_verifier: Some(encrypted_code_verifier),
+        state: pending.state.clone(),
+        created_at: pending.created_at.clone(),
+    };
     let tmp = path.with_extension(format!(
         "tmp.{}.{}",
         std::process::id(),
         chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
     ));
-    let json = serde_json::to_vec_pretty(pending)?;
+    let json = serde_json::to_vec_pretty(&persisted)?;
     std::fs::write(&tmp, json)?;
-    std::fs::rename(tmp, path)?;
+    set_owner_only_permissions(&tmp)?;
+    std::fs::rename(tmp, &path)?;
+    set_owner_only_permissions(&path)?;
     Ok(())
 }
 
@@ -556,12 +597,30 @@ fn load_pending_openai_login(config: &Config) -> Result<Option<PendingOpenAiLogi
     if bytes.is_empty() {
         return Ok(None);
     }
-    let pending = serde_json::from_slice(&bytes)?;
-    Ok(Some(pending))
+    let persisted: PendingOpenAiLoginFile = serde_json::from_slice(&bytes)?;
+    let secret_store = pending_openai_secret_store(config);
+    let code_verifier = if let Some(encrypted) = persisted.encrypted_code_verifier {
+        secret_store.decrypt(&encrypted)?
+    } else if let Some(plaintext) = persisted.code_verifier {
+        plaintext
+    } else {
+        bail!("Pending OpenAI login is missing code verifier");
+    };
+    Ok(Some(PendingOpenAiLogin {
+        profile: persisted.profile,
+        code_verifier,
+        state: persisted.state,
+        created_at: persisted.created_at,
+    }))
 }
 
 fn clear_pending_openai_login(config: &Config) {
-    let _ = std::fs::remove_file(pending_openai_login_path(config));
+    let path = pending_openai_login_path(config);
+    if let Ok(file) = std::fs::OpenOptions::new().write(true).open(&path) {
+        let _ = file.set_len(0);
+        let _ = file.sync_all();
+    }
+    let _ = std::fs::remove_file(path);
 }
 
 fn read_auth_input(prompt: &str) -> Result<String> {
@@ -575,6 +634,17 @@ fn read_auth_input(prompt: &str) -> Result<String> {
 fn read_plain_input(prompt: &str) -> Result<String> {
     let input: String = Input::new().with_prompt(prompt).interact_text()?;
     Ok(input.trim().to_string())
+}
+
+fn extract_openai_account_id_for_profile(access_token: &str) -> Option<String> {
+    let account_id = auth::openai_oauth::extract_account_id_from_jwt(access_token);
+    if account_id.is_none() {
+        warn!(
+            "Could not extract OpenAI account id from OAuth access token; \
+             requests may fail until re-authentication."
+        );
+    }
+    account_id
 }
 
 fn format_expiry(profile: &auth::profiles::AuthProfile) -> String {
@@ -628,10 +698,8 @@ async fn handle_auth_command(auth_command: AuthCommands, config: &Config) -> Res
 
                         let token_set =
                             auth::openai_oauth::poll_device_code_tokens(&client, &device).await?;
-                        let account_id = auth::openai_oauth::extract_account_id_from_jwt(
-                            &token_set.access_token,
-                        )
-                        .or_else(|| Some("unknown".to_string()));
+                        let account_id =
+                            extract_openai_account_id_for_profile(&token_set.access_token);
 
                         let saved = auth_service
                             .store_openai_tokens(&profile, token_set, account_id, true)?;
@@ -682,9 +750,7 @@ async fn handle_auth_command(auth_command: AuthCommands, config: &Config) -> Res
 
             let token_set =
                 auth::openai_oauth::exchange_code_for_tokens(&client, &code, &pkce).await?;
-            let account_id =
-                auth::openai_oauth::extract_account_id_from_jwt(&token_set.access_token)
-                    .or_else(|| Some("unknown".to_string()));
+            let account_id = extract_openai_account_id_for_profile(&token_set.access_token);
 
             let saved = auth_service.store_openai_tokens(&profile, token_set, account_id, true)?;
             clear_pending_openai_login(config);
@@ -737,9 +803,7 @@ async fn handle_auth_command(auth_command: AuthCommands, config: &Config) -> Res
             let client = reqwest::Client::new();
             let token_set =
                 auth::openai_oauth::exchange_code_for_tokens(&client, &code, &pkce).await?;
-            let account_id =
-                auth::openai_oauth::extract_account_id_from_jwt(&token_set.access_token)
-                    .or_else(|| Some("unknown".to_string()));
+            let account_id = extract_openai_account_id_for_profile(&token_set.access_token);
 
             let saved = auth_service.store_openai_tokens(&profile, token_set, account_id, true)?;
             clear_pending_openai_login(config);
