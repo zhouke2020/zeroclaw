@@ -38,6 +38,7 @@ use tracing::{info, Level};
 use tracing_subscriber::FmtSubscriber;
 
 mod agent;
+mod approval;
 mod channels;
 mod config;
 mod cron;

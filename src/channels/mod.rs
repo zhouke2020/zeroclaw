@@ -189,6 +189,8 @@ async fn process_channel_message(ctx: Arc<ChannelRuntimeContext>, msg: traits::C
             ctx.provider_name.as_str(),
             ctx.model.as_str(),
             ctx.temperature,
+            None,
+            msg.channel.as_str(),
         ),
     )
     .await;
