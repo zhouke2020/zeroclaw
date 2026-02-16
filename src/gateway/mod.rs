@@ -73,6 +73,8 @@ async fn gateway_agent_reply(state: &AppState, message: &str) -> Result<String> 
         "gateway",
         &state.model,
         state.temperature,
+        None,
+        "webhook",
     )
     .await?;
 
