@@ -49,9 +49,7 @@ impl MattermostChannel {
             .await
             .ok()?;
 
-        resp.get("id")
-            .and_then(|u| u.as_str())
-            .map(String::from)
+        resp.get("id").and_then(|u| u.as_str()).map(String::from)
     }
 }
 
@@ -76,10 +74,10 @@ impl Channel for MattermostChannel {
         });
 
         if let Some(root) = root_id {
-            body_map
-                .as_object_mut()
-                .unwrap()
-                .insert("root_id".to_string(), serde_json::Value::String(root.to_string()));
+            body_map.as_object_mut().unwrap().insert(
+                "root_id".to_string(),
+                serde_json::Value::String(root.to_string()),
+            );
         }
 
         let resp = self
@@ -109,6 +107,7 @@ impl Channel for MattermostChannel {
             .ok_or_else(|| anyhow::anyhow!("Mattermost channel_id required for listening"))?;
 
         let bot_user_id = self.get_bot_user_id().await.unwrap_or_default();
+        #[allow(clippy::cast_possible_truncation)]
         let mut last_create_at = (std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -151,10 +150,14 @@ impl Channel for MattermostChannel {
                 post_list.sort_by_key(|p| p.get("create_at").and_then(|c| c.as_i64()).unwrap_or(0));
 
                 for post in post_list {
-                    let msg = self.parse_mattermost_post(post, &bot_user_id, last_create_at, &channel_id);
-                    
+                    let msg =
+                        self.parse_mattermost_post(post, &bot_user_id, last_create_at, &channel_id);
+
                     if let Some(channel_msg) = msg {
-                        last_create_at = post.get("create_at").and_then(|c| c.as_i64()).unwrap_or(last_create_at);
+                        last_create_at = post
+                            .get("create_at")
+                            .and_then(|c| c.as_i64())
+                            .unwrap_or(last_create_at);
                         if tx.send(channel_msg).await.is_err() {
                             return Ok(());
                         }
@@ -176,7 +179,13 @@ impl Channel for MattermostChannel {
 }
 
 impl MattermostChannel {
-    fn parse_mattermost_post(&self, post: &serde_json::Value, bot_user_id: &str, last_create_at: i64, channel_id: &str) -> Option<ChannelMessage> {
+    fn parse_mattermost_post(
+        &self,
+        post: &serde_json::Value,
+        bot_user_id: &str,
+        last_create_at: i64,
+        channel_id: &str,
+    ) -> Option<ChannelMessage> {
         let id = post.get("id").and_then(|i| i.as_str()).unwrap_or("");
         let user_id = post.get("user_id").and_then(|u| u.as_str()).unwrap_or("");
         let text = post.get("message").and_then(|m| m.as_str()).unwrap_or("");
@@ -193,14 +202,14 @@ impl MattermostChannel {
         }
 
         // If it's a thread, include root_id in reply_to so we reply in the same thread
-        let reply_to = if !root_id.is_empty() {
-            format!("{}:{}", channel_id, root_id)
-        } else {
-            // Or if it's a top-level message that WE want to start a thread on, 
+        let reply_to = if root_id.is_empty() {
+            // Or if it's a top-level message that WE want to start a thread on,
             // the next reply will use THIS post's ID as root_id.
             // But for now, we follow Mattermost's 'reply' convention where
             // replying to a post uses its ID as root_id.
             format!("{}:{}", channel_id, id)
+        } else {
+            format!("{}:{}", channel_id, root_id)
         };
 
         Some(ChannelMessage {
@@ -209,6 +218,7 @@ impl MattermostChannel {
             reply_to,
             content: text.to_string(),
             channel: "mattermost".to_string(),
+            #[allow(clippy::cast_sign_loss)]
             timestamp: (create_at / 1000) as u64,
         })
     }
@@ -243,11 +253,13 @@ mod tests {
             "id": "post123",
             "user_id": "user456",
             "message": "hello world",
-            "create_at": 1600000000000i64,
+            "create_at": 1_600_000_000_000_i64,
             "root_id": ""
         });
-        
-        let msg = ch.parse_mattermost_post(&post, "bot123", 1500000000000i64, "chan789").unwrap();
+
+        let msg = ch
+            .parse_mattermost_post(&post, "bot123", 1_500_000_000_000_i64, "chan789")
+            .unwrap();
         assert_eq!(msg.sender, "user456");
         assert_eq!(msg.content, "hello world");
         assert_eq!(msg.reply_to, "chan789:post123"); // Threads on the post
@@ -260,11 +272,13 @@ mod tests {
             "id": "post123",
             "user_id": "user456",
             "message": "reply",
-            "create_at": 1600000000000i64,
+            "create_at": 1_600_000_000_000_i64,
             "root_id": "root789"
         });
-        
-        let msg = ch.parse_mattermost_post(&post, "bot123", 1500000000000i64, "chan789").unwrap();
+
+        let msg = ch
+            .parse_mattermost_post(&post, "bot123", 1_500_000_000_000_i64, "chan789")
+            .unwrap();
         assert_eq!(msg.reply_to, "chan789:root789"); // Stays in the thread
     }
 
@@ -275,10 +289,10 @@ mod tests {
             "id": "post123",
             "user_id": "bot123",
             "message": "my own message",
-            "create_at": 1600000000000i64
+            "create_at": 1_600_000_000_000_i64
         });
-        
-        let msg = ch.parse_mattermost_post(&post, "bot123", 1500000000000i64, "chan789");
+
+        let msg = ch.parse_mattermost_post(&post, "bot123", 1_500_000_000_000_i64, "chan789");
         assert!(msg.is_none());
     }
 
@@ -289,10 +303,10 @@ mod tests {
             "id": "post123",
             "user_id": "user456",
             "message": "old message",
-            "create_at": 1400000000000i64
+            "create_at": 1_400_000_000_000_i64
         });
-        
-        let msg = ch.parse_mattermost_post(&post, "bot123", 1500000000000i64, "chan789");
+
+        let msg = ch.parse_mattermost_post(&post, "bot123", 1_500_000_000_000_i64, "chan789");
         assert!(msg.is_none());
     }
 }

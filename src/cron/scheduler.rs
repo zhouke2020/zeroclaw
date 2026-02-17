@@ -1,6 +1,4 @@
-use crate::channels::{
-    Channel, DiscordChannel, MattermostChannel, SlackChannel, TelegramChannel,
-};
+use crate::channels::{Channel, DiscordChannel, MattermostChannel, SlackChannel, TelegramChannel};
 use crate::config::Config;
 use crate::cron::{
     due_jobs, next_run_for_schedule, record_last_run, record_run, remove_job, reschedule_after_run,
