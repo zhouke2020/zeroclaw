@@ -9,6 +9,7 @@
 use anyhow::Result;
 use chrono::Local;
 use rusqlite::{params, Connection};
+use std::fmt::Write;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -63,18 +64,16 @@ pub fn export_snapshot(workspace_dir: &Path) -> Result<usize> {
     output.push_str(SNAPSHOT_HEADER);
 
     let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-    output.push_str(&format!("**Last exported:** {now}\n\n"));
-    output.push_str(&format!(
-        "**Total core memories:** {}\n\n---\n\n",
-        rows.len()
-    ));
+    let _ = writeln!(output, "**Last exported:** {now}\n");
+    let _ = writeln!(output, "**Total core memories:** {}\n\n---\n", rows.len());
 
     for (key, content, _category, created_at, updated_at) in &rows {
-        output.push_str(&format!("### 🔑 `{key}`\n\n"));
-        output.push_str(&format!("{content}\n\n"));
-        output.push_str(&format!(
-            "*Created: {created_at} | Updated: {updated_at}*\n\n---\n\n"
-        ));
+        let _ = writeln!(output, "### 🔑 `{key}`\n");
+        let _ = writeln!(output, "{content}\n");
+        let _ = writeln!(
+            output,
+            "*Created: {created_at} | Updated: {updated_at}*\n\n---\n"
+        );
     }
 
     let snapshot_path = snapshot_path(workspace_dir);
