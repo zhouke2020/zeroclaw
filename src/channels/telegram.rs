@@ -1,4 +1,4 @@
-use super::traits::{Channel, ChannelMessage};
+use super::traits::{Channel, ChannelMessage, SendMessage};
 use async_trait::async_trait;
 use reqwest::multipart::{Form, Part};
 use std::path::Path;
@@ -417,9 +417,9 @@ impl Channel for TelegramChannel {
         "telegram"
     }
 
-    async fn send(&self, message: &str, chat_id: &str) -> anyhow::Result<()> {
+    async fn send(&self, message: &SendMessage) -> anyhow::Result<()> {
         // Split message if it exceeds Telegram's 4096 character limit
-        let chunks = split_message_for_telegram(message);
+        let chunks = split_message_for_telegram(&message.content);
 
         for (i, chunk) in chunks.iter().enumerate() {
             // Add continuation marker for multi-part messages
@@ -436,7 +436,7 @@ impl Channel for TelegramChannel {
             };
 
             let markdown_body = serde_json::json!({
-                "chat_id": chat_id,
+                "chat_id": message.recipient,
                 "text": text,
                 "parse_mode": "Markdown"
             });
@@ -465,7 +465,7 @@ impl Channel for TelegramChannel {
 
             // Retry without parse_mode as a compatibility fallback.
             let plain_body = serde_json::json!({
-                "chat_id": chat_id,
+                "chat_id": message.recipient,
                 "text": text,
             });
             let plain_resp = self
